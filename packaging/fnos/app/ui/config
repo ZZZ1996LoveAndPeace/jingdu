@@ -1,0 +1,14 @@
+{
+    ".url": {
+        "jingdu.Application": {
+            "title": "静读",
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "protocol": "",
+            "gatewayPrefix": "/app/jingdu",
+            "gatewaySocket": "jingdu.sock",
+            "url": "/app/jingdu/",
+            "allUsers": false
+        }
+    }
+}

@@ -1,0 +1,33 @@
+[
+  {
+    "stepTitle": "卸载静读",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "请选择是否保留静读的本地数据（阅读进度、书签笔记、排版设置、书源配置与封面缓存）。磁盘上的原始小说文件不受影响。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_uninstall_data",
+        "label": "本地数据",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留本地数据",
+            "value": "keep"
+          },
+          {
+            "label": "删除本地数据",
+            "value": "delete"
+          }
+        ],
+        "rules": [
+          {
+            "required": true,
+            "message": "请选择是否保留本地数据"
+          }
+        ]
+      }
+    ]
+  }
+]

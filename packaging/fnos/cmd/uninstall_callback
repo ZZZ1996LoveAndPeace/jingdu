@@ -1,0 +1,5 @@
+#!/bin/bash
+if [ "${wizard_uninstall_data:-keep}" = "delete" ] && [ -n "${TRIM_PKGVAR:-}" ] && [ -d "${TRIM_PKGVAR}" ]; then
+    find "${TRIM_PKGVAR}" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+fi
+exit 0
