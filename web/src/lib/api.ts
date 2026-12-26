@@ -55,15 +55,15 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
   if (resp.redirected || (resp.ok && ct.includes('text/html') && path.startsWith('/api/'))) {
     onAuthExpired?.();
-    throw new APIError('登录会话已过期，请刷新页面重新通过 Access 验证', 401);
+    throw new APIError('登录状态已过期，请刷新页面重试', 401);
   }
   if (resp.status === 401) {
     onAuthExpired?.();
-    throw new APIError('需要重新通过 Cloudflare Access 验证', 401);
+    throw new APIError('登录状态已过期，请刷新页面重试', 401);
   }
   if (ct.includes('text/html') && !resp.ok) {
     if (resp.status === 504) {
-      throw new APIError('网关请求超时（504），请稍后重试或减少同时启用的书源', 504);
+      throw new APIError('请求超时，请稍后重试', 504);
     }
     if (resp.status === 502 || resp.status === 503) {
       throw new APIError(`服务暂时不可用（${resp.status}）`, resp.status);
@@ -105,6 +105,7 @@ export const api = {
     req<Book>(`/api/books/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteBook: (id: number) => req<{ ok: boolean }>(`/api/books/${id}`, { method: 'DELETE' }),
   cleanupMissing: () => req<{ deleted: number }>('/api/books/cleanup-missing', { method: 'POST' }),
+  cleanupTrialOnline: () => req<{ deleted: number }>('/api/books/cleanup-trial', { method: 'POST' }),
 
   // Chapters & Reading
   listChapters: (bookId: number) => req<{ book: Book; chapters: ChapterMeta[] }>(`/api/books/${bookId}/chapters`),

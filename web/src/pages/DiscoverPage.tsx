@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Search, Square } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, ChevronDown, ChevronUp, Search, Square, X } from 'lucide-react';
 import { api, apiUrl } from '../lib/api';
 import type { Book, SearchResultItem } from '../lib/types';
 
@@ -8,13 +8,38 @@ interface Props {
   toast: (msg: string) => void;
 }
 
+interface DiscoverCache {
+  keyword: string;
+  activeQuery: string;
+  results: SearchResultItem[];
+  errors: string[];
+  progress: { done: number; total: number } | null;
+}
+
+interface BookGroup {
+  groupKey: string;
+  primary: SearchResultItem;
+  items: SearchResultItem[];
+  isExact: boolean;
+}
+
+const DISCOVER_CACHE_KEY = 'jingdu_discover_state_v1';
 const FANFIC_MARKERS = ['之', '：', ':', '开局', '穿越', '重生', '签到', '系统', '同人', '无限', '我在', '从'];
+const CLOTH_PALETTES = ['#2F3E3B', '#4A3B31', '#323C4A', '#543436', '#3D4536', '#463E4D'];
 
 function normalizeTerm(s: string): string {
   return (s || '')
     .toLowerCase()
     .trim()
     .replace(/[《》\s　\t]/g, '');
+}
+
+function pickCloth(title: string): string {
+  let h = 0;
+  for (let i = 0; i < title.length; i++) {
+    h = (h * 31 + title.charCodeAt(i)) >>> 0;
+  }
+  return CLOTH_PALETTES[h % CLOTH_PALETTES.length];
 }
 
 function relevanceScore(r: SearchResultItem, keyword: string): number {
@@ -63,15 +88,53 @@ function sortByRelevance(items: SearchResultItem[], keyword: string): SearchResu
   });
 }
 
+function loadDiscoverCache(): DiscoverCache {
+  try {
+    const raw = sessionStorage.getItem(DISCOVER_CACHE_KEY);
+    if (!raw) return { keyword: '', activeQuery: '', results: [], errors: [], progress: null };
+    const parsed = JSON.parse(raw) as Partial<DiscoverCache>;
+    return {
+      keyword: typeof parsed.keyword === 'string' ? parsed.keyword : '',
+      activeQuery: typeof parsed.activeQuery === 'string' ? parsed.activeQuery : '',
+      results: Array.isArray(parsed.results) ? parsed.results : [],
+      errors: Array.isArray(parsed.errors) ? parsed.errors : [],
+      progress: parsed.progress || null,
+    };
+  } catch {
+    return { keyword: '', activeQuery: '', results: [], errors: [], progress: null };
+  }
+}
+
+function saveDiscoverCache(state: DiscoverCache): void {
+  try {
+    // Cap stored results to keep sessionStorage fast and safely under quota.
+    const trimmed: DiscoverCache = {
+      ...state,
+      results: state.results.slice(0, 200),
+      errors: state.errors.slice(0, 20),
+    };
+    sessionStorage.setItem(DISCOVER_CACHE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function DiscoverPage({ onOpenBook, toast }: Props) {
-  const [keyword, setKeyword] = useState('');
-  const [activeQuery, setActiveQuery] = useState('');
+  const initial = useMemo(() => loadDiscoverCache(), []);
+  const [keyword, setKeyword] = useState(initial.keyword);
+  const [activeQuery, setActiveQuery] = useState(initial.activeQuery);
   const [loading, setLoading] = useState(false);
-  const [results, setResults] = useState<SearchResultItem[]>([]);
-  const [errors, setErrors] = useState<string[]>([]);
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [results, setResults] = useState<SearchResultItem[]>(initial.results);
+  const [errors, setErrors] = useState<string[]>(initial.errors);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(initial.progress);
   const [openingKey, setOpeningKey] = useState('');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [failedCovers, setFailedCovers] = useState<Record<string, boolean>>({});
   const esRef = useRef<EventSource | null>(null);
+
+  useEffect(() => {
+    saveDiscoverCache({ keyword, activeQuery, results, errors, progress });
+  }, [keyword, activeQuery, results, errors, progress]);
 
   const stopSearch = () => {
     if (esRef.current) {
@@ -87,14 +150,29 @@ export function DiscoverPage({ onOpenBook, toast }: Props) {
     };
   }, []);
 
+  const clearSearch = () => {
+    stopSearch();
+    setKeyword('');
+    setActiveQuery('');
+    setResults([]);
+    setErrors([]);
+    setProgress(null);
+    setExpandedGroups({});
+    try {
+      sessionStorage.removeItem(DISCOVER_CACHE_KEY);
+    } catch {
+      // ignore
+    }
+  };
+
   const fallbackSearch = async (kw: string) => {
     try {
       const res = await api.searchSources(kw, 1);
       setResults(sortByRelevance(res.results || [], kw));
       setErrors(res.errors || []);
-      if ((res.results || []).length === 0) toast('未搜到结果，可尝试减少失效书源或换个关键词');
+      if ((res.results || []).length === 0) toast('未搜到结果，可尝试换个关键词');
     } catch (err: any) {
-      toast(err.message || '聚合搜索失败');
+      toast(err.message || '搜索失败，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -110,6 +188,7 @@ export function DiscoverPage({ onOpenBook, toast }: Props) {
     setResults([]);
     setErrors([]);
     setProgress(null);
+    setExpandedGroups({});
 
     if (typeof EventSource === 'undefined') {
       fallbackSearch(kw);
@@ -211,6 +290,36 @@ export function DiscoverPage({ onOpenBook, toast }: Props) {
 
   const normQ = normalizeTerm(activeQuery);
 
+  // Fold identical (title + author) hits from different sources into a single card.
+  const groups = useMemo<BookGroup[]>(() => {
+    const map = new Map<string, BookGroup>();
+    for (const item of results) {
+      const nt = normalizeTerm(item.title);
+      const na = normalizeTerm(item.author);
+      const groupKey = `${nt}|${na || '__unknown__'}`;
+      const existing = map.get(groupKey);
+      if (existing) {
+        existing.items.push(item);
+        // Prefer richer metadata on the collapsed card while preserving best-ranked source as primary.
+        if (!existing.primary.cover_url && item.cover_url) {
+          existing.primary = { ...existing.primary, cover_url: item.cover_url };
+        }
+      } else {
+        map.set(groupKey, {
+          groupKey,
+          primary: item,
+          items: [item],
+          isExact: normQ !== '' && nt === normQ,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [results, normQ]);
+
+  const toggleExpand = (groupKey: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  };
+
   return (
     <div>
       <div className="page-head">
@@ -226,8 +335,19 @@ export function DiscoverPage({ onOpenBook, toast }: Props) {
           <input
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            placeholder="输入书名或作者，按相关度并发检索兼容书源"
+            placeholder="搜索书名或作者"
           />
+          {(keyword || results.length > 0) && (
+            <button
+              type="button"
+              className="btn btn-quiet btn-sm"
+              style={{ padding: 2 }}
+              onClick={clearSearch}
+              title="清空"
+            >
+              <X size={14} strokeWidth={1.7} />
+            </button>
+          )}
         </div>
         {loading ? (
           <button type="button" className="btn btn-sm" onClick={stopSearch}>
@@ -235,16 +355,16 @@ export function DiscoverPage({ onOpenBook, toast }: Props) {
           </button>
         ) : (
           <button type="submit" className="btn btn-primary btn-sm">
-            聚合搜索
+            搜索
           </button>
         )}
       </form>
 
       {progress && (
         <div className="book-meta-line" style={{ marginBottom: 14 }}>
-          {loading ? '正在并发检索（结果按相关度实时重排）… ' : '检索完成（已按相关度排序） · '}
-          已响应 {progress.done} / {progress.total} 源 · 命中 {results.length} 条
-          {errors.length > 0 ? ` · ${errors.length} 个源超时或出错` : ''}
+          {loading ? '正在搜索… ' : '搜索完成 · '}
+          已完成 {progress.done} / {progress.total} 个书源 · 聚合成 {groups.length} 本（共 {results.length} 条）
+          {errors.length > 0 ? ` · ${errors.length} 个无响应` : ''}
         </div>
       )}
 
@@ -255,62 +375,109 @@ export function DiscoverPage({ onOpenBook, toast }: Props) {
         </div>
       )}
 
-      {!loading && results.length === 0 ? (
+      {!loading && groups.length === 0 ? (
         <div className="empty-state">
           <p style={{ margin: 0 }}>点击搜索结果即可直接试读，满意后在阅读界面点击星标加入书架。</p>
         </div>
       ) : (
         <div className="ed-list">
-          {results.map((item, i) => {
-            const key = `${item.source_id}:${item.book_url}`;
-            const isExact = normQ !== '' && normalizeTerm(item.title) === normQ;
+          {groups.map((group) => {
+            const item = group.primary;
+            const firstItem = group.items[0];
+            const key = `${firstItem.source_id}:${firstItem.book_url}`;
+            const expanded = Boolean(expandedGroups[group.groupKey]);
+            const showImg = Boolean(item.cover_url && !failedCovers[item.cover_url]);
             return (
-              <div
-                key={key + i}
-                className="ed-row"
-                style={{ cursor: openingKey ? 'wait' : 'pointer' }}
-                onClick={() => openToRead(item)}
-              >
-                <div className="cover-frame" style={{ width: 44 }}>
-                  {item.cover_url ? (
-                    <img
-                      src={apiUrl(`/api/proxy/image?url=${encodeURIComponent(item.cover_url)}`)}
-                      alt={item.title}
-                      loading="lazy"
-                      onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')}
-                    />
-                  ) : (
-                    <div className="cover-generated" style={{ background: '#4A3B31', padding: 6, justifyContent: 'center', alignItems: 'center' }}>
-                      <span className="serif" style={{ fontSize: 12 }}>网</span>
-                    </div>
-                  )}
-                </div>
-                <div style={{ minWidth: 0 }}>
-                  <div className="meta-inline">
-                    <span className="ed-row-title">{item.title}</span>
-                    {isExact && <span className="tag tag-accent">同名</span>}
-                    <span className="tag">{item.source_name}</span>
-                  </div>
-                  <div className="ed-row-meta">
-                    {item.author || '佚名'}
-                    {item.latest_chapter ? ` · 最新：${item.latest_chapter}` : ''}
-                  </div>
-                  {item.intro && (
-                    <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                      {item.intro}
-                    </div>
-                  )}
-                </div>
-                <button
-                  className="btn btn-sm"
-                  disabled={openingKey === key}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openToRead(item);
-                  }}
+              <div key={group.groupKey} className="discover-group">
+                <div
+                  className="ed-row"
+                  style={{ cursor: openingKey ? 'wait' : 'pointer' }}
+                  onClick={() => openToRead(firstItem)}
                 >
-                  <BookOpen size={13} strokeWidth={1.7} /> {openingKey === key ? '打开中' : '试读'}
-                </button>
+                  <div className="cover-frame" style={{ width: 44 }}>
+                    {showImg ? (
+                      <img
+                        src={apiUrl(`/api/proxy/image?url=${encodeURIComponent(item.cover_url)}`)}
+                        alt={item.title}
+                        loading="lazy"
+                        onError={() => setFailedCovers((prev) => ({ ...prev, [item.cover_url]: true }))}
+                      />
+                    ) : (
+                      <div
+                        className="cover-generated"
+                        style={{ background: pickCloth(item.title), padding: 6, justifyContent: 'center', alignItems: 'center' }}
+                      >
+                        <span className="serif" style={{ fontSize: 12 }}>网</span>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ minWidth: 0 }}>
+                    <div className="meta-inline">
+                      <span className="ed-row-title">{item.title}</span>
+                      {group.isExact && <span className="tag tag-accent">同名</span>}
+                      <span className="tag">{firstItem.source_name}</span>
+                      {group.items.length > 1 && (
+                        <button
+                          type="button"
+                          className="tag"
+                          style={{ background: 'transparent', cursor: 'pointer', gap: 2 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleExpand(group.groupKey);
+                          }}
+                        >
+                          {group.items.length} 个源
+                          {expanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                        </button>
+                      )}
+                    </div>
+                    <div className="ed-row-meta">
+                      {item.author || '佚名'}
+                      {firstItem.latest_chapter ? ` · 最新：${firstItem.latest_chapter}` : ''}
+                    </div>
+                    {item.intro && (
+                      <div style={{ fontSize: 12.5, color: 'var(--ink-3)', marginTop: 4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                        {item.intro}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    className="btn btn-sm"
+                    disabled={openingKey === key}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openToRead(firstItem);
+                    }}
+                  >
+                    <BookOpen size={13} strokeWidth={1.7} /> {openingKey === key ? '打开中' : '试读'}
+                  </button>
+                </div>
+
+                {expanded && group.items.length > 1 && (
+                  <div className="discover-alt-list">
+                    {group.items.map((alt) => {
+                      const altKey = `${alt.source_id}:${alt.book_url}`;
+                      return (
+                        <div key={altKey} className="discover-alt-row">
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 500, color: 'var(--ink)' }}>{alt.source_name}</div>
+                            <div style={{ fontSize: 11.5, color: 'var(--ink-3)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {alt.latest_chapter || alt.author || '点击试读'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={openingKey === altKey}
+                            onClick={() => openToRead(alt)}
+                          >
+                            {openingKey === altKey ? '打开中' : '试读'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })}

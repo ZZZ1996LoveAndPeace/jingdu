@@ -139,12 +139,13 @@ type PurifyRuleRecord struct {
 
 // BookFilter defines query parameters for listing books.
 type BookFilter struct {
-	Kind    string // "", "local", "online"
-	Format  string // "", "txt", "epub", "online"
-	InShelf *bool
-	Missing *bool
-	Query   string
-	Sort    string // "recent", "added", "title", "author", "format"
-	Limit   int
-	Offset  int
+	Kind     string // "", "local", "online"
+	Format   string // "", "txt", "epub", "online"
+	InShelf  *bool
+	Missing  *bool
+	ReadOnly bool
+	Query    string
+	Sort     string // "recent", "added", "title", "author", "format"
+	Limit    int
+	Offset   int
 }

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -261,4 +262,79 @@ func TestAPILifecycleAndSecurity(t *testing.T) {
 		t.Fatalf("expected 200 with valid CF JWT, got %d (%s)", rec.Code, rec.Body.String())
 	}
 	_ = io.Discard
+}
+
+func TestRecentFilterAndCleanupTrial(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cfg := config.Config{DataDir: dir}
+	sc := library.NewScanner(st, filepath.Join(dir, "covers"), nil)
+	srv, err := NewServer(cfg, st, sc, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	ctx := t.Context()
+
+	// Seed: 1 local unread, 1 online trial (in_shelf=false, read), 1 online shelved (in_shelf=true).
+	root, err := st.EnsureLibraryRoot(ctx, "TestLib", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localID, err := st.UpsertLocalBookWithChapters(ctx, store.Book{
+		Title: "LocalBook", Kind: "local", Format: "txt", RootID: &root.ID, RelPath: "a.txt", ContentHash: "h1", InShelf: false,
+	}, []store.Chapter{{Title: "Ch1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcRec, _, err := st.UpsertBookSource(ctx, store.BookSourceRecord{
+		SourceURL: "https://src.example", Name: "TestSrc", Supported: true, Enabled: true, RawJSON: `{}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trialID, err := st.UpsertOnlineBook(ctx, store.Book{
+		SourceID: &srcRec.ID, BookURL: "https://src.example/trial", Title: "TrialBook", Format: "online", InShelf: false,
+	}, []store.Chapter{{Title: "Ch1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shelfID, err := st.UpsertOnlineBook(ctx, store.Book{
+		SourceID: &srcRec.ID, BookURL: "https://src.example/shelf", Title: "ShelfBook", Format: "online", InShelf: true,
+	}, []store.Chapter{{Title: "Ch1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.SaveProgress(ctx, store.ReadingProgress{
+		BookID: trialID, ChapterIndex: 0, Percent: 10, UpdatedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET /api/books?read=1 should return only TrialBook.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/books?read=1", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"TrialBook"`) || strings.Contains(rec.Body.String(), `"LocalBook"`) {
+		t.Fatalf("read=1 filter mismatch: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/books/cleanup-trial should delete ONLY TrialBook.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/books/cleanup-trial", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deleted":1`) {
+		t.Fatalf("cleanup-trial unexpected: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := st.GetBook(ctx, trialID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected trial book deleted, got err=%v", err)
+	}
+	if _, err := st.GetBook(ctx, localID); err != nil {
+		t.Fatalf("local book must remain, got err=%v", err)
+	}
+	if _, err := st.GetBook(ctx, shelfID); err != nil {
+		t.Fatalf("shelved online book must remain, got err=%v", err)
+	}
 }

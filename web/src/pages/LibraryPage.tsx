@@ -9,7 +9,14 @@ interface Props {
   toast: (msg: string) => void;
 }
 
-type FilterKey = 'all' | 'shelf' | 'txt' | 'epub' | 'online' | 'missing';
+type FilterKey = 'all' | 'recent' | 'shelf' | 'txt' | 'epub' | 'online' | 'missing';
+
+interface ConfirmState {
+  title: string;
+  body: string;
+  confirmText: string;
+  onConfirm: () => Promise<void>;
+}
 
 export function LibraryPage({ onOpenBook, toast }: Props) {
   const [books, setBooks] = useState<Book[]>([]);
@@ -25,6 +32,7 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
   const [showAddDir, setShowAddDir] = useState(false);
   const [dirPath, setDirPath] = useState('');
   const [dirName, setDirName] = useState('');
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
 
   const load = async (f = filter, q = query, ft = fullText) => {
     setLoading(true);
@@ -36,8 +44,13 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
         setTotal(res.books.length);
         setContentHits(res.in_book_hits || []);
       } else {
-        const params: Record<string, string | number | boolean | undefined> = { q: q.trim(), limit: 300, sort: 'title' };
-        if (f === 'shelf') params.in_shelf = true;
+        const params: Record<string, string | number | boolean | undefined> = {
+          q: q.trim(),
+          limit: 300,
+          sort: f === 'recent' ? 'recent' : 'title',
+        };
+        if (f === 'recent') params.read = true;
+        else if (f === 'shelf') params.in_shelf = true;
         else if (f === 'txt' || f === 'epub' || f === 'online') params.format = f;
         else if (f === 'missing') params.missing = true;
         const res = await api.listBooks(params);
@@ -85,16 +98,39 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
     }
   };
 
-  const removeBook = async (book: Book) => {
-    if (!window.confirm(`确定从索引移除《${book.title}》？（磁盘原始文件不受影响）`)) return;
-    try {
-      await api.deleteBook(book.id);
-      setBooks((prev) => prev.filter((b) => b.id !== book.id));
-      setTotal((t) => Math.max(0, t - 1));
-      toast('已从索引移除');
-    } catch (e: any) {
-      toast(e.message);
-    }
+  const removeBook = (book: Book) => {
+    setConfirmState({
+      title: '移除书籍索引',
+      body: `确定从书库索引中移除《${book.title}》？${book.kind === 'local' ? '磁盘上的原始文件不受影响。' : ''}`,
+      confirmText: '移除',
+      onConfirm: async () => {
+        try {
+          await api.deleteBook(book.id);
+          setBooks((prev) => prev.filter((b) => b.id !== book.id));
+          setTotal((t) => Math.max(0, t - 1));
+          toast('已从索引移除');
+        } catch (e: any) {
+          toast(e.message);
+        }
+      },
+    });
+  };
+
+  const cleanupTrialOnline = () => {
+    setConfirmState({
+      title: '清理未入架试读',
+      body: '将移除所有尚未加入书架的在线试读记录，已加入书架的书籍和本地文件不受影响。',
+      confirmText: '清理',
+      onConfirm: async () => {
+        try {
+          const res = await api.cleanupTrialOnline();
+          toast(`已清理 ${res.deleted} 条未入架试读记录`);
+          load();
+        } catch (e: any) {
+          toast(e.message);
+        }
+      },
+    });
   };
 
   const cleanupMissing = async () => {
@@ -139,6 +175,11 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
           <button className="btn btn-sm" onClick={() => setShowAddDir((v) => !v)}>
             <FolderPlus size={13} strokeWidth={1.7} /> 添加目录
           </button>
+          {filter === 'online' && (
+            <button className="btn btn-sm btn-danger" onClick={cleanupTrialOnline}>
+              <Trash2 size={13} strokeWidth={1.7} /> 清理未入架
+            </button>
+          )}
           {filter === 'missing' && (
             <button className="btn btn-sm btn-danger" onClick={cleanupMissing}>
               <Trash2 size={13} strokeWidth={1.7} /> 清理缺失
@@ -148,7 +189,7 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
             className="btn btn-sm"
             onClick={() => api.triggerScan().then(() => { toast('扫描已启动'); setTimeout(() => load(), 1500); })}
           >
-            <RefreshCw size={13} strokeWidth={1.7} /> 增量扫描
+            <RefreshCw size={13} strokeWidth={1.7} /> 扫描书库
           </button>
         </div>
       </div>
@@ -157,7 +198,7 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
         <div className="panel-boxed">
           <div className="form-grid-lib">
             <input className="input" placeholder="名称（可选）" value={dirName} onChange={(e) => setDirName(e.target.value)} />
-            <input className="input" placeholder="NAS 本地目录绝对路径，例如 /vol1/1000/novels" value={dirPath} onChange={(e) => setDirPath(e.target.value)} />
+            <input className="input" placeholder="目录路径，例如 /vol1/1000/novels" value={dirPath} onChange={(e) => setDirPath(e.target.value)} />
             <button className="btn btn-primary" onClick={handleAddDir}>添加并扫描</button>
           </div>
         </div>
@@ -172,11 +213,18 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
           }}
         >
           <Search size={15} strokeWidth={1.6} color="var(--ink-3)" />
-          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="检索书名、作者、路径或正文" />
+          <input
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (!e.target.value) load(filter, '', fullText);
+            }}
+            placeholder="检索书名、作者、路径或正文"
+          />
         </form>
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, color: 'var(--ink-2)', cursor: 'pointer' }}>
           <input type="checkbox" checked={fullText} onChange={(e) => setFullText(e.target.checked)} />
-          跨书正文
+          搜正文
         </label>
         <button className="btn btn-primary btn-sm" onClick={() => load(filter, query, fullText)}>搜索</button>
       </div>
@@ -184,6 +232,7 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
       <div className="underline-tabs">
         {([
           ['all', '全部'],
+          ['recent', '最近读过'],
           ['shelf', '书架'],
           ['txt', 'TXT'],
           ['epub', 'EPUB'],
@@ -236,7 +285,7 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
                 <div className="meta-inline">
                   <span className="ed-row-title">{book.title}</span>
                   <span className="tag">{book.format}</span>
-                  {book.encoding && <span className="tag">{book.encoding}</span>}
+                  {book.encoding && !/^utf-?8$/i.test(book.encoding) && <span className="tag">{book.encoding}</span>}
                   {book.missing && <span className="tag tag-danger">缺失</span>}
                 </div>
                 <div className="ed-row-meta">
@@ -288,6 +337,27 @@ export function LibraryPage({ onOpenBook, toast }: Props) {
                 <button className="btn" onClick={() => setEditing(null)}>取消</button>
                 <button className="btn btn-primary" onClick={saveEdit}>保存</button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {confirmState && (
+        <div className="overlay-backdrop" onClick={() => setConfirmState(null)}>
+          <div className="modal-center" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ margin: '0 0 10px', fontFamily: 'var(--font-display)', fontSize: 18 }}>{confirmState.title}</h3>
+            <p style={{ margin: '0 0 18px', fontSize: 13.5, color: 'var(--ink-2)', lineHeight: 1.6 }}>{confirmState.body}</p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn btn-sm" onClick={() => setConfirmState(null)}>取消</button>
+              <button
+                className="btn btn-sm btn-accent"
+                onClick={async () => {
+                  const fn = confirmState.onConfirm;
+                  setConfirmState(null);
+                  await fn();
+                }}
+              >
+                {confirmState.confirmText}
+              </button>
             </div>
           </div>
         </div>

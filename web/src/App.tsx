@@ -13,6 +13,7 @@ type Tab = 'shelf' | 'library' | 'discover' | 'settings';
 
 const SETTINGS_CACHE_KEY = 'jingdu_reader_settings_v1';
 const FROM_SHELF_FLAG = 'jingdu_nav_from_shelf';
+const FROM_TAB_KEY = 'jingdu_nav_from_tab';
 
 interface ParsedRoute {
   view: 'home' | 'reader';
@@ -169,7 +170,7 @@ export default function App() {
 
   useEffect(() => {
     setAuthExpiredHandler(() => {
-      toast('Cloudflare Access 会话已过期，请刷新重新认证');
+      toast('登录状态已过期，请刷新页面重试');
     });
     api
       .getSettings()
@@ -272,17 +273,22 @@ export default function App() {
     saveBookSnapshot(book);
     try {
       sessionStorage.setItem(FROM_SHELF_FLAG, '1');
+      sessionStorage.setItem(FROM_TAB_KEY, tab);
     } catch {
       // ignore
     }
     window.location.assign(readerPath(book.id, chapter, paragraph));
-  }, []);
+  }, [tab]);
 
   const closeBook = useCallback(() => {
     let fromShelf = false;
+    let fromTab: Tab = 'shelf';
     try {
       fromShelf = sessionStorage.getItem(FROM_SHELF_FLAG) === '1';
+      const rawTab = sessionStorage.getItem(FROM_TAB_KEY);
+      if (isValidTab(rawTab)) fromTab = rawTab;
       sessionStorage.removeItem(FROM_SHELF_FLAG);
+      sessionStorage.removeItem(FROM_TAB_KEY);
     } catch {
       // ignore
     }
@@ -290,12 +296,12 @@ export default function App() {
       window.history.back();
       window.setTimeout(() => {
         if (parseCurrentRoute().view === 'reader') {
-          window.location.replace(homePath('shelf'));
+          window.location.replace(homePath(fromTab));
         }
       }, 280);
       return;
     }
-    window.location.replace(homePath('shelf'));
+    window.location.replace(homePath(fromTab));
   }, []);
 
   if (route.view === 'reader') {

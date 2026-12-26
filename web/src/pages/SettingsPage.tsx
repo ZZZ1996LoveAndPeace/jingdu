@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, FolderPlus, Play, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, FolderPlus, Play, RefreshCw, Search, Trash2, Upload } from 'lucide-react';
 import { api, apiUrl, formatDuration } from '../lib/api';
 import type {
   BookSourceRecord,
@@ -19,12 +19,18 @@ interface Props {
 type TabKey = 'libraries' | 'sources' | 'purify' | 'fonts' | 'stats';
 
 const REASON_LABELS: Record<string, string> = {
-  contains_js: '含 JS',
-  requires_webview: '需 WebView/人机',
+  contains_js: '含脚本',
+  requires_webview: '需网页验证',
   requires_login: '需登录',
-  non_text_source: '非文本源',
-  unsupported_java_pkg: '含 Java 反射',
+  non_text_source: '非文字源',
+  unsupported_java_pkg: '脚本不兼容',
 };
+
+function formatCheckStatus(status: string): string {
+  if (status === 'ok') return '测试正常';
+  if (status.startsWith('fail:')) return '测试未通过';
+  return status;
+}
 
 export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
   const [tab, setTab] = useState<TabKey>('libraries');
@@ -34,7 +40,9 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
   const [newLibPath, setNewLibPath] = useState('');
 
   const [sources, setSources] = useState<BookSourceRecord[]>([]);
-  const [srcFilter, setSrcFilter] = useState<'all' | 'supported' | 'unsupported'>('all');
+  const [srcFilter, setSrcFilter] = useState<'all' | 'supported' | 'unsupported' | 'failed'>('all');
+  const [srcQuery, setSrcQuery] = useState('');
+  const [showImportPanel, setShowImportPanel] = useState(false);
   const [importJSON, setImportJSON] = useState('');
   const [importURL, setImportURL] = useState('');
   const [diagMap, setDiagMap] = useState<Record<number, DiagnosticStep[]>>({});
@@ -58,7 +66,9 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
         api.getStats(),
       ]);
       setLibs(libRes.libraries || []);
-      setSources(srcRes.sources || []);
+      const srcList = srcRes.sources || [];
+      setSources(srcList);
+      if (srcList.length === 0) setShowImportPanel(true);
       setRules(ruleRes.rules || []);
       setStats(stRes);
     } catch (e: any) {
@@ -77,7 +87,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
       setNewLibName('');
       setNewLibPath('');
       await api.triggerScan();
-      toast('目录已添加并触发增量扫描');
+      toast('目录已添加，正在扫描书库');
       loadAll();
     } catch (e: any) {
       toast(e.message);
@@ -88,7 +98,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
     if (!importJSON.trim()) return;
     try {
       const r = await api.importSourcesJSON(importJSON);
-      toast(`导入完成：共 ${r.total_parsed} 个，新增 ${r.added}，更新 ${r.updated}，禁用不支持 ${r.unsupported}`);
+      toast(`导入完成：共 ${r.total_parsed} 个，新增 ${r.added}，更新 ${r.updated}，已停用不可用源 ${r.unsupported}`);
       setImportJSON('');
       loadAll();
     } catch (e: any) {
@@ -100,7 +110,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
     if (!importURL.trim()) return;
     try {
       const r = await api.importSourcesURL(importURL.trim());
-      toast(`远程导入完成：新增 ${r.added}，更新 ${r.updated}，不支持 ${r.unsupported}`);
+      toast(`导入完成：新增 ${r.added}，更新 ${r.updated}，不可用 ${r.unsupported}`);
       setImportURL('');
       loadAll();
     } catch (e: any) {
@@ -113,7 +123,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
     if (!file) return;
     try {
       const r = await api.importSourcesFile(file);
-      toast(`文件导入完成：新增 ${r.added}，更新 ${r.updated}，不支持 ${r.unsupported}`);
+      toast(`导入完成：新增 ${r.added}，更新 ${r.updated}，不可用 ${r.unsupported}`);
       loadAll();
     } catch (err: any) {
       toast(err.message);
@@ -127,7 +137,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
     try {
       const res = await api.testSource(id);
       setDiagMap((m) => ({ ...m, [id]: res.steps }));
-      toast(res.status === 'ok' ? '书源全链路检测通过' : `检测未通过：${res.status}`);
+      toast(res.status === 'ok' ? '书源测试通过' : '书源测试未通过');
       loadAll();
     } catch (e: any) {
       toast(e.message);
@@ -175,9 +185,32 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
     }
   };
 
+  const disableFailedSources = async () => {
+    const failing = sources.filter((s) => s.enabled && s.last_check_status?.startsWith('fail:'));
+    if (failing.length === 0) {
+      toast('当前没有已启用的异常书源');
+      return;
+    }
+    try {
+      await Promise.all(failing.map((s) => api.patchSource(s.id, { enabled: false })));
+      toast(`已停用 ${failing.length} 个异常书源`);
+      loadAll();
+    } catch (e: any) {
+      toast(e.message || '批量停用失败');
+    }
+  };
+
+  const failedCount = sources.filter((s) => s.last_check_status?.startsWith('fail:')).length;
+  const enabledFailedCount = sources.filter((s) => s.enabled && s.last_check_status?.startsWith('fail:')).length;
+
   const filteredSources = sources.filter((s) => {
-    if (srcFilter === 'supported') return s.supported;
-    if (srcFilter === 'unsupported') return !s.supported;
+    if (srcFilter === 'supported' && !s.supported) return false;
+    if (srcFilter === 'unsupported' && s.supported) return false;
+    if (srcFilter === 'failed' && !s.last_check_status?.startsWith('fail:')) return false;
+    const q = srcQuery.trim().toLowerCase();
+    if (q) {
+      return (s.name || '').toLowerCase().includes(q) || (s.source_url || '').toLowerCase().includes(q);
+    }
     return true;
   });
 
@@ -211,12 +244,12 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
           <div className="panel-boxed">
             <div className="form-grid-lib">
               <input className="input" placeholder="别名（可选）" value={newLibName} onChange={(e) => setNewLibName(e.target.value)} />
-              <input className="input" placeholder="NAS 目录绝对路径，如 /vol1/1000/小说" value={newLibPath} onChange={(e) => setNewLibPath(e.target.value)} />
+              <input className="input" placeholder="目录路径，如 /vol1/1000/小说" value={newLibPath} onChange={(e) => setNewLibPath(e.target.value)} />
               <button className="btn btn-primary" onClick={addLib}><FolderPlus size={14} /> 添加</button>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, flexWrap: 'wrap', gap: 8 }}>
               <span style={{ fontSize: 12.5, color: 'var(--ink-3)' }}>严格只读扫描，不会修改或删除原始书文件。</span>
-              <button className="btn btn-sm" onClick={() => api.triggerScan().then(() => toast('已启动增量扫描'))}>
+              <button className="btn btn-sm" onClick={() => api.triggerScan().then(() => toast('正在扫描书库'))}>
                 <RefreshCw size={13} /> 立即扫描
               </button>
             </div>
@@ -245,53 +278,81 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
       {tab === 'sources' && (
         <div>
           <div className="panel-boxed">
-            <div style={{ fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 600, marginBottom: 12 }}>
-              导入 Legado 3.0 书源 JSON
-            </div>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-              <input className="input" style={{ flex: 1, minWidth: 220 }} placeholder="远程 HTTPS URL（强制防 SSRF 校验）" value={importURL} onChange={(e) => setImportURL(e.target.value)} />
-              <button className="btn btn-sm" onClick={handleImportURL}>URL 导入</button>
-              <label className="btn btn-sm">
-                <Upload size={13} /> 选择 JSON
-                <input type="file" accept=".json,application/json" hidden onChange={handleImportFile} />
-              </label>
-              <a className="btn btn-sm" href={apiUrl('/api/sources/export')} download="book-sources.json">
-                <Download size={13} /> 导出
-              </a>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
-                className="btn btn-sm"
-                onClick={() =>
-                  api.reanalyzeSources().then((r) => {
-                    toast(`已重检 ${r.total} 个书源，兼容 ${r.supported} 个（新解锁 ${r.unlocked} 个）`);
-                    loadAll();
-                  }).catch((e) => toast(e.message))
-                }
+                type="button"
+                className="btn btn-quiet btn-sm"
+                style={{ padding: '2px 0', fontFamily: 'var(--font-display)', fontSize: 16, fontWeight: 600 }}
+                onClick={() => setShowImportPanel((v) => !v)}
               >
-                <RefreshCw size={13} /> 重检兼容
+                导入书源
+                {showImportPanel ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
-              <button
-                className="btn btn-sm"
-                onClick={() =>
-                  api.enableSupportedSources().then((r) => {
-                    toast(`已启用 ${r.enabled} 个兼容书源`);
-                    loadAll();
-                  }).catch((e) => toast(e.message))
-                }
-              >
-                启用全部兼容源
-              </button>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() =>
+                    api.reanalyzeSources().then((r) => {
+                      toast(`已检测 ${r.total} 个书源，可用 ${r.supported} 个（新增可用 ${r.unlocked} 个）`);
+                      loadAll();
+                    }).catch((e) => toast(e.message))
+                  }
+                >
+                  <RefreshCw size={13} /> 重新检测
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() =>
+                    api.enableSupportedSources().then((r) => {
+                      toast(`已启用 ${r.enabled} 个可用书源`);
+                      loadAll();
+                    }).catch((e) => toast(e.message))
+                  }
+                >
+                  启用可用源
+                </button>
+                {enabledFailedCount > 0 && (
+                  <button className="btn btn-sm btn-danger" onClick={disableFailedSources}>
+                    停用异常源 ({enabledFailedCount})
+                  </button>
+                )}
+              </div>
             </div>
-            <textarea className="textarea mono" rows={4} style={{ fontSize: 12 }} placeholder="粘贴单源对象或合集数组 JSON…" value={importJSON} onChange={(e) => setImportJSON(e.target.value)} />
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, flexWrap: 'wrap', gap: 8 }}>
-              <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>支持沙箱 JS 书源（含超时与防 SSRF 隔离）；需登录 / WebView 人机验证 / Java 反射的源会自动禁用。</span>
-              <button className="btn btn-primary btn-sm" onClick={handleImportJSON}>粘贴导入</button>
+
+            {showImportPanel && (
+              <div style={{ marginTop: 14 }}>
+                <div style={{ display: 'flex', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
+                  <input className="input" style={{ flex: 1, minWidth: 200 }} placeholder="书源订阅链接（仅支持公网 HTTPS）" value={importURL} onChange={(e) => setImportURL(e.target.value)} />
+                  <button className="btn btn-sm" onClick={handleImportURL}>链接导入</button>
+                  <label className="btn btn-sm">
+                    <Upload size={13} /> 选择文件
+                    <input type="file" accept=".json,application/json" hidden onChange={handleImportFile} />
+                  </label>
+                  <a className="btn btn-sm" href={apiUrl('/api/sources/export')} download="book-sources.json">
+                    <Download size={13} /> 导出
+                  </a>
+                </div>
+                <textarea className="textarea mono" rows={4} style={{ fontSize: 12 }} placeholder="粘贴书源配置（支持单条或合集，兼容 Legado 格式）…" value={importJSON} onChange={(e) => setImportJSON(e.target.value)} />
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 10, flexWrap: 'wrap', gap: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>需要登录、网页验证或脚本不兼容的书源会自动停用。</span>
+                  <button className="btn btn-primary btn-sm" onClick={handleImportJSON}>粘贴导入</button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="toolbar" style={{ marginBottom: 14 }}>
+            <div className="search-underline">
+              <Search size={14} strokeWidth={1.6} color="var(--ink-3)" />
+              <input value={srcQuery} onChange={(e) => setSrcQuery(e.target.value)} placeholder="筛选书源名称或网址" />
             </div>
           </div>
 
           <div className="underline-tabs">
             <button className={`tab-item ${srcFilter === 'all' ? 'active' : ''}`} onClick={() => setSrcFilter('all')}>全部 ({sources.length})</button>
-            <button className={`tab-item ${srcFilter === 'supported' ? 'active' : ''}`} onClick={() => setSrcFilter('supported')}>兼容 ({sources.filter((s) => s.supported).length})</button>
-            <button className={`tab-item ${srcFilter === 'unsupported' ? 'active' : ''}`} onClick={() => setSrcFilter('unsupported')}>不支持 ({sources.filter((s) => !s.supported).length})</button>
+            <button className={`tab-item ${srcFilter === 'supported' ? 'active' : ''}`} onClick={() => setSrcFilter('supported')}>可用 ({sources.filter((s) => s.supported).length})</button>
+            <button className={`tab-item ${srcFilter === 'failed' ? 'active' : ''}`} onClick={() => setSrcFilter('failed')}>异常 ({failedCount})</button>
+            <button className={`tab-item ${srcFilter === 'unsupported' ? 'active' : ''}`} onClick={() => setSrcFilter('unsupported')}>不可用 ({sources.filter((s) => !s.supported).length})</button>
           </div>
 
           {filteredSources.length === 0 ? (
@@ -305,7 +366,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
                       <div className="meta-inline">
                         <span className="ed-row-title">{s.name}</span>
                         {s.supported ? (
-                          <span className="status-dot ok">兼容</span>
+                          <span className="status-dot ok">可用</span>
                         ) : (
                           s.unsupported_reasons.map((r) => (
                             <span key={r} className="status-dot warn">{REASON_LABELS[r] || r}</span>
@@ -313,7 +374,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
                         )}
                         {s.last_check_status && (
                           <span className={`status-dot ${s.last_check_status === 'ok' ? 'ok' : 'fail'}`}>
-                            {s.last_check_status}
+                            {formatCheckStatus(s.last_check_status)}
                           </span>
                         )}
                       </div>
@@ -331,7 +392,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
                       </label>
                       {s.supported && (
                         <button className="btn btn-sm" disabled={testingId === s.id} onClick={() => runTest(s.id)}>
-                          <Play size={12} /> {testingId === s.id ? '检测中' : '自检'}
+                          <Play size={12} /> {testingId === s.id ? '测试中' : '测试'}
                         </button>
                       )}
                       <button className="btn btn-quiet btn-sm" style={{ color: 'var(--danger)' }} onClick={() => api.deleteSource(s.id).then(loadAll)}>
@@ -343,7 +404,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
                     <div className="diag-log">
                       {diagMap[s.id].map((st, idx) => (
                         <div key={idx} style={{ color: st.ok ? 'var(--ok)' : 'var(--danger)' }}>
-                          [{st.ok ? 'OK' : 'FAIL'}] {st.step} ({st.duration_ms}ms): {st.summary || st.error}
+                          [{st.ok ? '通过' : '失败'}] {st.step} ({st.duration_ms}ms): {st.summary || st.error}
                         </div>
                       ))}
                     </div>
@@ -378,7 +439,7 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
                   <div>
                     <div className="meta-inline">
                       <span className="ed-row-title">{r.name}</span>
-                      {r.is_regex && <span className="tag">REGEX</span>}
+                      {r.is_regex && <span className="tag">正则</span>}
                     </div>
                     <div className="ed-row-meta mono">{r.pattern} → {r.replacement || '（删除）'}</div>
                   </div>
@@ -404,10 +465,10 @@ export function SettingsPage({ fonts, onFontsChanged, toast }: Props) {
           <div className="panel-boxed" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
             <input className="input" style={{ maxWidth: 240 }} placeholder="字体显示名（可选）" value={fontName} onChange={(e) => setFontName(e.target.value)} />
             <label className="btn btn-primary btn-sm">
-              <Upload size={13} /> 上传字体 (.woff2 / .ttf / .otf)
+              <Upload size={13} /> 上传字体
               <input type="file" accept=".woff2,.woff,.ttf,.otf" hidden onChange={handleUploadFont} />
             </label>
-            <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>上传后存本机，多端自动同步加载。</span>
+            <span style={{ fontSize: 12, color: 'var(--ink-3)' }}>支持 woff2 / ttf / otf，上传后多端自动同步。</span>
           </div>
           {fonts.length === 0 ? (
             <div className="empty-state">暂无自定义字体</div>

@@ -282,6 +282,7 @@ export function ReaderPage({
   const scrollSaveThrottleRef = useRef(0);
 
   const [tocFilter, setTocFilter] = useState('');
+  const [tocDesc, setTocDesc] = useState(false);
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [bmNote, setBmNote] = useState('');
   const [searchQ, setSearchQ] = useState('');
@@ -1162,7 +1163,7 @@ export function ReaderPage({
       else if (relX > 0.7) turnPage(1);
       else setShowHUD(true);
     } else {
-      if (relX > 0.2 && relX < 0.8) setShowHUD(true);
+      setShowHUD(true);
     }
   };
 
@@ -1314,9 +1315,22 @@ export function ReaderPage({
   };
 
   const epubCls = chapterData?.format === 'epub' ? `epub-content ${settings.epubOverrideStyle ? 'epub-override' : ''}` : '';
-  const filteredTOC = tocFilter.trim()
-    ? chapters.filter((c) => c.title.toLowerCase().includes(tocFilter.trim().toLowerCase()))
-    : chapters;
+  const filteredTOC = (() => {
+    const base = tocFilter.trim()
+      ? chapters.filter((c) => c.title.toLowerCase().includes(tocFilter.trim().toLowerCase()))
+      : chapters;
+    return tocDesc ? [...base].reverse() : base;
+  })();
+
+  // Auto-scroll active chapter into view when TOC drawer opens or sort order flips.
+  useEffect(() => {
+    if (activePanel !== 'toc') return;
+    const t = window.setTimeout(() => {
+      const el = tocListRef.current?.querySelector('.toc-item.active') as HTMLElement | null;
+      el?.scrollIntoView({ block: 'center' });
+    }, 30);
+    return () => window.clearTimeout(t);
+  }, [activePanel, tocDesc, chapters.length]);
 
   return (
     <div className="reader-root" data-reader-theme={settings.theme} style={readerVars}>
@@ -1452,7 +1466,16 @@ export function ReaderPage({
           <div className="drawer-left" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-head">
               <span>目录（{chapters.length}）</span>
-              <button className="hud-icon-btn" onClick={() => setActivePanel('none')}><X size={17} strokeWidth={1.7} /></button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  className="btn btn-sm"
+                  style={{ color: 'inherit', borderColor: 'var(--r-border)', padding: '3px 8px', fontSize: 11.5 }}
+                  onClick={() => setTocDesc((v) => !v)}
+                >
+                  {tocDesc ? '正序' : '倒序'}
+                </button>
+                <button className="hud-icon-btn" onClick={() => setActivePanel('none')}><X size={17} strokeWidth={1.7} /></button>
+              </div>
             </div>
             <div className="toc-filter">
               <input
@@ -1625,14 +1648,14 @@ export function ReaderPage({
 
             {book.format === 'epub' && (
               <div className="setting-row">
-                <span className="setting-label">EPUB 样式</span>
+                <span className="setting-label">原书版式</span>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
                   <input
                     type="checkbox"
                     checked={settings.epubOverrideStyle}
                     onChange={(e) => handleReaderSettingChange({ ...settings, epubOverrideStyle: e.target.checked })}
                   />
-                  统一覆盖原书字体与纸色
+                  统一使用当前字体和纸色
                 </label>
               </div>
             )}
@@ -1707,7 +1730,7 @@ export function ReaderPage({
                   </div>
                 </div>
                 <div className="setting-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-                  <span className="setting-label">自定义分章正则（留空用内置）</span>
+                  <span className="setting-label">自定义章节规则（留空使用默认）</span>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input className="input" style={{ background: 'transparent', color: 'inherit', borderColor: 'var(--r-border)' }} value={customRule} placeholder="^第[0-9]+章.*" onChange={(e) => setCustomRule(e.target.value)} />
                     <button className="btn btn-sm" style={{ color: 'inherit', borderColor: 'var(--r-border)' }} onClick={applyChapterRule}>重切分</button>
@@ -1724,7 +1747,7 @@ export function ReaderPage({
             )}
 
             <div className="setting-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
-              <span className="setting-label">离线缓存（本机已存 {cachedCount} 章）</span>
+              <span className="setting-label">离线阅读（已缓存 {cachedCount} 章）</span>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn btn-sm" style={{ color: 'inherit', borderColor: 'var(--r-border)' }} onClick={() => cacheNext(20)}><Download size={13} /> 后续 20 章</button>
                 <button className="btn btn-sm" style={{ color: 'inherit', borderColor: 'var(--r-border)' }} onClick={() => cacheNext(50)}><Download size={13} /> 后续 50 章</button>
@@ -1739,15 +1762,15 @@ export function ReaderPage({
       {/* Switch Source Modal */}
       {activePanel === 'switch' && (
         <div className="overlay-backdrop" onClick={() => setActivePanel('none')}>
-          <div className="modal-center" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-center modal-reader" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-head" style={{ padding: '0 0 12px', marginBottom: 12 }}>
               <span>为《{book.title}》换源</span>
               <button className="hud-icon-btn" onClick={() => setActivePanel('none')}><X size={17} strokeWidth={1.7} /></button>
             </div>
             {switchLoading ? (
-              <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-3)' }}>正在并发搜索其他兼容书源…</div>
+              <div style={{ padding: 20, textAlign: 'center', color: 'var(--r-muted)' }}>正在查找其他书源…</div>
             ) : switchCandidates.length === 0 ? (
-              <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-3)' }}>暂无其他书源命中同名书籍</div>
+              <div style={{ padding: 20, textAlign: 'center', color: 'var(--r-muted)' }}>暂无其他书源命中同名书籍</div>
             ) : (
               <div className="ed-list">
                 {switchCandidates.map((c, i) => (

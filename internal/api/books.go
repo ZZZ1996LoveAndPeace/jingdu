@@ -34,6 +34,9 @@ func (s *Server) handleListBooks(w http.ResponseWriter, r *http.Request) {
 		b := false
 		filter.Missing = &b
 	}
+	if v := q.Get("read"); v == "1" || v == "true" {
+		filter.ReadOnly = true
+	}
 	if v := q.Get("limit"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			filter.Limit = n
@@ -129,6 +132,15 @@ func (s *Server) handleDeleteBook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCleanupMissing(w http.ResponseWriter, r *http.Request) {
 	n, err := s.store.CleanupMissingBooks(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": n})
+}
+
+func (s *Server) handleCleanupTrialOnline(w http.ResponseWriter, r *http.Request) {
+	n, err := s.store.CleanupTrialOnlineBooks(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

@@ -8,3 +8,5 @@ web/node_modules/
 .DS_Store
 *.log
 tmp/
+packaging/fnos/*.fpk
+packaging/fnos/app/server/jingdu-server

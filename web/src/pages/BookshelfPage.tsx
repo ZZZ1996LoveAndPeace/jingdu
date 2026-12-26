@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Search } from 'lucide-react';
+import { RefreshCw, Search, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { loadLocalProgress } from '../lib/offline';
 import type { Book, ScanStatus } from '../lib/types';
@@ -17,6 +17,7 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('recent');
   const [scan, setScan] = useState<ScanStatus | null>(null);
+  const [managing, setManaging] = useState(false);
 
   const load = async (q = query, s = sort) => {
     setLoading(true);
@@ -63,7 +64,7 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
         setScan(st);
         if (!st.running) {
           clearInterval(t);
-          toast(`扫描完成：新增 ${st.added}，更新 ${st.updated}，跳过 ${st.skipped}`);
+          toast(`扫描完成：新增 ${st.added} 本，更新 ${st.updated} 本`);
           load();
         }
       } catch {
@@ -77,9 +78,20 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
     try {
       const st = await api.triggerScan();
       setScan(st);
-      toast('已开始增量扫描本地书库…');
+      toast('正在扫描本地书库…');
     } catch (e: any) {
       toast(e.message || '触发扫描失败');
+    }
+  };
+
+  const removeFromShelf = async (book: Book, e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await api.patchBook(book.id, { in_shelf: false });
+      setBooks((prev) => prev.filter((b) => b.id !== book.id));
+      toast(`已将《${book.title}》移出书架`);
+    } catch (err: any) {
+      toast(err.message || '操作失败');
     }
   };
 
@@ -93,10 +105,11 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
           <h1 className="page-title">书架</h1>
           <span className="page-count">{books.length} 册</span>
         </div>
-        <button className="btn btn-sm" onClick={handleScan} disabled={scan?.running}>
-          <RefreshCw size={13} strokeWidth={1.7} className={scan?.running ? 'spin' : ''} />
-          {scan?.running ? `扫描 ${scan.processed}/${scan.total_files || '…'}` : '扫描书库'}
-        </button>
+        {books.length > 0 && (
+          <button className={`btn btn-sm ${managing ? 'btn-accent' : ''}`} onClick={() => setManaging((v) => !v)}>
+            {managing ? '完成' : '管理'}
+          </button>
+        )}
       </div>
 
       <div className="toolbar">
@@ -156,15 +169,21 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
               <span className="tabular mono">
                 {heroBook.format.toUpperCase()} · {(heroBook.progress_percent || 0).toFixed(1)}%
               </span>
-              <button
-                className="btn btn-accent btn-sm"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenBook(heroBook);
-                }}
-              >
-                {heroBook.last_read_at > 0 ? '继续阅读' : '翻开此书'}
-              </button>
+              {managing ? (
+                <button className="btn btn-danger btn-sm" onClick={(e) => removeFromShelf(heroBook, e)}>
+                  移出书架
+                </button>
+              ) : (
+                <button
+                  className="btn btn-accent btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenBook(heroBook);
+                  }}
+                >
+                  {heroBook.last_read_at > 0 ? '继续阅读' : '翻开此书'}
+                </button>
+              )}
             </div>
           </div>
         </article>
@@ -177,7 +196,10 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
           <p>书架还是空的。可在「书库」点星标添加，或在「搜书」试读时点击「加入书架」。</p>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
             <button className="btn btn-primary" onClick={onGoLibrary}>去书库挑选</button>
-            <button className="btn" onClick={handleScan}>扫描本地目录</button>
+            <button className="btn" onClick={handleScan} disabled={scan?.running}>
+              <RefreshCw size={13} strokeWidth={1.7} className={scan?.running ? 'spin' : ''} />
+              {scan?.running ? `扫描 ${scan.processed}/${scan.total_files || '…'}` : '扫描本地目录'}
+            </button>
           </div>
         </div>
       ) : (
@@ -188,6 +210,14 @@ export function BookshelfPage({ onOpenBook, onGoLibrary, toast }: Props) {
           <div className="book-grid">
             {gridBooks.map((book) => (
               <div key={book.id} className="book-card" onClick={() => onOpenBook(book)}>
+                <button
+                  type="button"
+                  className={`book-card-remove${managing ? ' visible' : ''}`}
+                  title="移出书架"
+                  onClick={(e) => removeFromShelf(book, e)}
+                >
+                  <X size={13} strokeWidth={2} />
+                </button>
                 <BookCover book={book} />
                 <div className="book-progress-bar">
                   <span style={{ width: `${Math.min(100, Math.max(0, book.progress_percent || 0))}%` }} />

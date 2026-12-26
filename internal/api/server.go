@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/books/{id}", s.handlePatchBook)
 	mux.HandleFunc("DELETE /api/books/{id}", s.handleDeleteBook)
 	mux.HandleFunc("POST /api/books/cleanup-missing", s.handleCleanupMissing)
+	mux.HandleFunc("POST /api/books/cleanup-trial", s.handleCleanupTrialOnline)
 	mux.HandleFunc("GET /api/books/{id}/cover", s.handleBookCover)
 	mux.HandleFunc("GET /api/books/{id}/chapters", s.handleListChapters)
 	mux.HandleFunc("GET /api/books/{id}/chapters/{idx}", s.handleGetChapter)

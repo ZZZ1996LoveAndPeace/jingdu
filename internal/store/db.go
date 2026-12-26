@@ -344,6 +344,9 @@ func (s *Store) ListBooks(ctx context.Context, f BookFilter) ([]Book, int, error
 		where = append(where, "b.missing = ?")
 		args = append(args, boolToInt(*f.Missing))
 	}
+	if f.ReadOnly {
+		where = append(where, "b.last_read_at > 0")
+	}
 
 	if q := strings.TrimSpace(f.Query); q != "" {
 		ftsIDs := s.searchFTSIDs(ctx, q)
@@ -798,6 +801,42 @@ func (s *Store) CleanupMissingBooks(ctx context.Context) (int64, error) {
 		deleteBookFTS(ctx, tx, e.id, e.title, e.author, e.intro, e.rel)
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM books WHERE missing = 1`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, tx.Commit()
+}
+
+// CleanupTrialOnlineBooks removes online preview books that were never added to the bookshelf.
+// Local files and books with in_shelf = 1 are never touched.
+func (s *Store) CleanupTrialOnlineBooks(ctx context.Context) (int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, title, author, intro, rel_path FROM books WHERE kind = 'online' AND in_shelf = 0`)
+	if err != nil {
+		return 0, err
+	}
+	type ftsEntry struct {
+		id                        int64
+		title, author, intro, rel string
+	}
+	var entries []ftsEntry
+	for rows.Next() {
+		var e ftsEntry
+		if err := rows.Scan(&e.id, &e.title, &e.author, &e.intro, &e.rel); err == nil {
+			entries = append(entries, e)
+		}
+	}
+	_ = rows.Close()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, e := range entries {
+		deleteBookFTS(ctx, tx, e.id, e.title, e.author, e.intro, e.rel)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM books WHERE kind = 'online' AND in_shelf = 0`)
 	if err != nil {
 		return 0, err
 	}

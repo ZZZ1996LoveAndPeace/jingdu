@@ -1,7 +1,7 @@
 appname               = jingdu
-version               = 0.1.5
+version               = 0.1.7
 display_name          = 静读
-desc                  = 轻量自托管私人阅读器：本地 TXT（自动编码与智能分章）/EPUB 阅读、多端阅读进度与排版同步、PWA 离线缓存，并兼容 Legado 书源格式子集（内建 Goja JS 沙箱与全链路防 SSRF）。支持飞牛桌面统一网关与本机回环 Cloudflare Access 单门禁零账号访问。
+desc                  = 安静耐看的私人阅读器：支持本地 TXT/EPUB 阅读、多端进度与排版同步、离线阅读及在线书源搜索与换源。
 platform              = x86
 source                = thirdparty
 maintainer            = gavin
@@ -12,4 +12,4 @@ desktop_applaunchname = jingdu.Application
 ctl_stop              = true
 service_port          = 8787
 checkport             = true
-changelog             = 0.1.5：1）书源搜索增加相关度排序（同名正传优先，同人/衍生标题降权）；2）搜书结果点击即试读，不自动加入书架；3）阅读器顶栏与更多菜单新增「加入/移出书架」星标按钮；4）书架改为严格只显示手动加入书架的书籍（不再自动混入最近读过）。
+changelog             = 0.1.7：1）搜书返回保留上次结果并支持同名多源聚合折叠、封面失败回退布面封面；2）返回阅读器时回到原来源页签；3）书库新增「最近读过」与「清理未入架」试读记录，替换原生确认框并减少编码标签噪音；4）书架支持管理模式一键移出，收紧手机端重复顶栏并下移提示条位置；5）阅读器支持目录自动定位与正/倒序切换、暗色模式换源弹窗适配及滚屏点击无死区；6）书源管理支持搜索、异常筛选与批量停用。

@@ -1,7 +1,7 @@
 {
   "name": "静读 · Reader",
   "short_name": "静读",
-  "description": "宣纸与松烟：自托管本地 TXT/EPUB 与 Legado 兼容书源阅读室",
+  "description": "安静耐看的私人阅读器，支持本地 TXT/EPUB 与在线书源。",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
